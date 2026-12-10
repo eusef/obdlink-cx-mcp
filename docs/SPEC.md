@@ -316,6 +316,8 @@ MCP tools (names fixed; all return JSON-serialisable dicts; read tools carry rea
 >= 0.2 s interval, returns per-PID min/max/mean + samples), `obd_read_dtcs` (stored, pending,
 permanent per ECU, classification + description, MIL, readiness monitors),
 `obd_read_freeze_frame`, and gated: `obd_uds_read_did`, `obd_uds_read_dtcs`,
+`obd_explain_module_faults` (one module's identification and fault records, each code
+interpreted offline per manufacturer profile as exact, candidate or unknown),
 `obd_clear_dtcs`, `obd_send_raw`.
 
 Server: stdio by default; optional streamable HTTP bound to 127.0.0.1 only (for the case

@@ -19,6 +19,7 @@ from pydantic import Field
 
 from . import __version__
 from .elm import ElmError
+from .obd.faults import PROFILES
 from .safety import Policy, SafetyError
 from .service import ObdService, ObdServiceError
 from .transport import TransportError
@@ -51,7 +52,7 @@ BASE_TOOLS = (
     "obd_supported_pids", "obd_read_live_data", "obd_sample_live_data", "obd_read_dtcs",
     "obd_read_freeze_frame",
 )
-UDS_TOOLS = ("obd_uds_read_did", "obd_uds_read_dtcs")
+UDS_TOOLS = ("obd_uds_read_did", "obd_uds_read_dtcs", "obd_explain_module_faults")
 CLEAR_TOOLS = ("obd_clear_dtcs",)
 RAW_TOOLS = ("obd_send_raw",)
 
@@ -324,6 +325,41 @@ def build_server(
         ) -> dict[str, Any]:
             return await _guard("obd_uds_read_dtcs", svc,
                                 svc.uds_read_dtcs(ecu_header, status_mask, response_id))
+
+        profiles = ", ".join(f"{p.id} ({p.manufacturer} {p.platform}, {p.ecu_family}, "
+                             f"header {p.ecu_header})" for p in PROFILES.values())
+
+        @server.tool(
+            name="obd_explain_module_faults", annotations=READ, structured_output=True,
+            description=(
+                "Which faults are active in one module and what do they mean, in one call. "
+                "Reads the module's identification DIDs (UDS 0x22) and fault records (UDS "
+                "0x19 02), then looks each code up offline for the profile. Example: "
+                "{\"profile\": \"audi-mlbevo-5f\"}. Profiles: " + profiles + ". Each fault "
+                "keeps what the ECU reported (raw_code with leading zeros, status, "
+                "currently_failing, confirmed, status_flags; null = status bit not supported) "
+                "apart from its interpretation: exact, candidate or unknown, each with source "
+                "and reason. outcome is read_unsupported, read_failed, no_faults, "
+                "faults_with_unknown_codes or faults_interpreted. coverage reports module "
+                "reads (including missing identifiers) and definitions separately. An "
+                "unknown profile needs ecu_header and gives only unknown interpretations. "
+                "Read-only."
+            ),
+        )
+        async def obd_explain_module_faults(
+            profile: Annotated[str, Field(
+                description="Profile id, e.g. \"audi-mlbevo-5f\".")],
+            ecu_header: Annotated[str | None, Field(
+                description="Optional request id overriding the profile's; required for "
+                            "an unknown profile. Same rules as obd_uds_read_dtcs.")] = None,
+            response_id: Annotated[str | None, response_field] = None,
+            status_mask: Annotated[str, Field(
+                description="Status mask, 2 hex digits (default \"09\" = testFailed or "
+                            "confirmed).")] = "09",
+        ) -> dict[str, Any]:
+            return await _guard("obd_explain_module_faults", svc,
+                                svc.explain_module_faults(profile, ecu_header, response_id,
+                                                          status_mask))
 
     if policy.allow_clear:
         @server.tool(

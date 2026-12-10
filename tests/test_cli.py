@@ -56,7 +56,7 @@ def test_tools_with_all_flags(monkeypatch):
     for var in ("OBDCX_ALLOW_UDS_READ", "OBDCX_ALLOW_CLEAR", "OBDCX_ALLOW_RAW"):
         monkeypatch.setenv(var, "1")
     code, text = run(["tools"])
-    assert code == 0 and text.startswith("14 tools registered")
+    assert code == 0 and text.startswith("15 tools registered")
     assert "obd_clear_dtcs           [destructive]" in text
     assert "ON  raw_commands" in text
 
