@@ -1,0 +1,39 @@
+# Excluded from the Claude Desktop extension (mcpb pack packs the working tree, tracked or
+# not). Kept: manifest.json, pyproject.toml and uv.lock (uv installs exactly the pinned,
+# tested dependency versions; nothing is built), server/ and src/ (the code), README.md and
+# LICENSE.
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+*.mcpb
+# Never ship transcripts (they contain the VIN), logs, or secrets.
+logs/
+*.jsonl
+.env*
+*.pem
+*.p8
+*.p12
+*.key
+.coverage
+htmlcov/
+tests/
+docs/
+scripts/
+.github/
+# Editor and assistant files.
+.claude/
+CLAUDE.md
+AGENTS.md
+.vscode/
+.idea/
+node_modules/
+.mcpbignore
+server/lib/
+server/venv/
