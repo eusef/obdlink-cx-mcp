@@ -1,0 +1,55 @@
+{
+  "manifest_version": "0.4",
+  "name": "obdlink-cx-mcp",
+  "display_name": "OBDLink CX (OBD-II)",
+  "version": "0.1.0",
+  "description": "Read your car's fault codes, live data and module information through an OBDLink CX Bluetooth adapter. Read-only. Apple Silicon Macs only.",
+  "long_description": "Talks to an OBDLink CX Bluetooth LE OBD-II adapter from your Mac. Reads stored, pending and permanent codes, freeze frame, readiness monitors, live data and vehicle information. With manufacturer reads switched on, it also reads module identification and fault records (UDS) and explains them per manufacturer profile. It never writes to the car, and clearing codes and raw commands are not available from this extension. Plug the adapter in, turn the ignition on, then ask Claude to run obd_status. Requires a Mac with Apple Silicon: some dependencies ship no prebuilt Intel versions, and the extension never compiles code on your Mac.",
+  "author": {
+    "name": "Phil Johnston",
+    "url": "https://github.com/eusef"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eusef/obdlink-cx-mcp"
+  },
+  "homepage": "https://github.com/eusef/obdlink-cx-mcp",
+  "support": "https://github.com/eusef/obdlink-cx-mcp/issues",
+  "server": {
+    "type": "uv",
+    "entry_point": "server/main.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": ["run", "--frozen", "--no-build", "--directory", "${__dirname}", "server/main.py"],
+      "env": {
+        "OBDCX_MCPB_ADAPTER_ADDRESS": "${user_config.adapter_address}",
+        "OBDCX_MCPB_ALLOW_UDS_READ": "${user_config.allow_uds_read}"
+      }
+    }
+  },
+  "tools_generated": true,
+  "user_config": {
+    "adapter_address": {
+      "type": "string",
+      "title": "Adapter address (optional)",
+      "description": "Leave empty to use the strongest OBDLink adapter in range. To pin one adapter, enter the address that obd_scan_adapters reports (on a Mac, a UUID specific to that Mac).",
+      "required": false,
+      "default": ""
+    },
+    "allow_uds_read": {
+      "type": "boolean",
+      "title": "Allow manufacturer reads (UDS)",
+      "description": "Adds read-only tools for one module at a time: obd_uds_read_did, obd_uds_read_dtcs and obd_explain_module_faults (body, chassis and infotainment modules that standard OBD does not cover). Nothing is written to the car.",
+      "required": false,
+      "default": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin"],
+    "runtimes": {
+      "python": ">=3.11"
+    }
+  },
+  "keywords": ["obd", "obd2", "car", "diagnostics", "obdlink", "bluetooth", "uds"],
+  "license": "MIT"
+}
