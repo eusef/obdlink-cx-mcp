@@ -104,3 +104,11 @@ def test_clear_raw_and_simulator_are_never_set_even_if_inherited():
     assert "OBDCX_ALLOW_CLEAR" not in env and "OBDCX_ALLOW_RAW" not in env
     assert "OBDCX_SIM" not in env
     assert env["OBDCX_ALLOW_UDS_READ"] == "1"
+
+
+def test_readme_download_links_match_the_manifest_version():
+    version = json.loads((ROOT / "manifest.json").read_text("utf-8"))["version"]
+    readme = (ROOT / "README.md").read_text("utf-8")
+    links = re.findall(r"releases/download/v([^/]+)/obdlink-cx-mcp-([^/\s\")]+)\.mcpb", readme)
+    assert links, "README has no download link for the extension"
+    assert all(tag == version and name == version for tag, name in links)
