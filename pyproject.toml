@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "obdlink-cx-mcp"
+version = "0.1.0"
+description = "Local MCP server that lets Claude talk to an OBDLink CX (Bluetooth LE) OBD-II adapter"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2,<3",
+    "bleak>=3,<4",
+    # Imported directly (server.py); lower bounds are the ones mcp 2.x itself requires.
+    "anyio>=4.9",
+    "uvicorn>=0.31.1",
+    "pydantic>=2.12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "ruff",
+]
+
+[project.scripts]
+obdlink-cx-mcp = "obdlink_cx_mcp.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/obdlink_cx_mcp"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
