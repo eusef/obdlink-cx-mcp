@@ -32,6 +32,12 @@ obdlink-cx-mcp = "obdlink_cx_mcp.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/obdlink_cx_mcp"]
 
+[tool.uv]
+# The Claude Desktop extension runs `uv run --frozen`: install only the hash-pinned packages
+# in uv.lock and never build this project (server/main.py puts src/ on the path instead), so
+# no unpinned build backend is fetched on users' Macs.
+package = false
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

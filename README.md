@@ -55,7 +55,7 @@ stalled; see "Status").
 | OBDLink CX adapter | Bluetooth LE. Other adapters are not supported: the transport is written for the CX's GATT service. |
 | A Mac with Bluetooth | Developed and tested on macOS (Apple Silicon). Linux and Windows are untested. |
 | Python 3.11 or newer | Developed on 3.13. |
-| Claude Code or Claude Desktop | Claude Code started from a terminal is the tested host. |
+| Claude Code or Claude Desktop | Tested hosts: Claude Code started from a terminal, Claude Desktop with the server added to its config file, and the one-click Claude Desktop extension on an Apple Silicon Mac. |
 | `jq` | Only for the optional live traffic viewer. |
 
 ## Quick start
@@ -80,9 +80,12 @@ should end with `PROBE OK`. Then:
 
 ## Status
 
-> **Tested against the built-in simulator (1312 tests) and on one real car: a 2017 Audi Q7
+> **Tested against the built-in simulator (1328 tests) and on one real car: a 2017 Audi Q7
 > (CAN 11-bit, 500 kbit/s) through an OBDLink CX r1.7.1, firmware STN2310 v5.10.1, from
-> Claude Code in iTerm on macOS. Nothing else has been tried on hardware.**
+> Claude Code in iTerm on macOS. Claude Desktop was also tried on that Mac (Apple Silicon):
+> with a config-file entry it reached the adapter over Bluetooth, and the one-click extension
+> installed and started with its settings applied; no car was read through the extension.
+> Nothing else has been tried on hardware.**
 
 The adapter facts in this project come from the vendor's developer notes
 (https://support.obdlink.com/support/solutions/articles/43000746707-obdlink-cx-adapter-notes).
@@ -102,6 +105,11 @@ Confirmed on that car:
 | The STN keeps listening after a "response pending" (`7F xx 78`) | The final answer arrived and was parsed |
 | `obd_explain_module_faults` with the `audi-mlbevo-5f` profile | All six identifiers read, including the ASAM dataset on `F19E` and its version on `F1A2`. The four fault records and their statuses matched `obd_uds_read_dtcs`. Status bits the module does not support (availability mask `19`) came back as null. An unrecognised profile with header 773 read the same records, all `unknown` |
 | A server started by Claude Code inherits the terminal's Bluetooth permission | Worked from Claude Code in iTerm |
+| A server started by Claude Desktop gets macOS Bluetooth permission | Worked with the server added to Claude Desktop's config file |
+
+Confirmed on the Mac, without the car: the Claude Desktop extension (`.mcpb`) installed by
+double-click on an Apple Silicon Mac that has no `uv` installed, started, and `obd_status`
+reported UDS reads enabled, as set in the extension's settings.
 
 Found wrong on that car, and fixed:
 
@@ -119,7 +127,6 @@ up:
 | 29-bit headers work as `ATCP` + 3-byte `ATSH`, and `X` wildcards work in `ATCRA` | UDS reads on a 29-bit CAN car get no answer. |
 | A car that goes quiet after the protocol was detected answers `NO DATA` or a bus error | Reads report a misleading error instead of "vehicle not answering". |
 | Non-CAN protocols (ISO 9141, KWP2000, J1850) parse correctly | Garbled or missing values on older non-CAN cars. CAN cars (most cars from 2008 on) are the target. |
-| A server started by Claude Desktop gets macOS Bluetooth permission | The server dies on first Bluetooth use (see "Connect to Claude Desktop"). |
 | Claude Code accepts a plain `http://` loopback URL | `claude mcp add --transport http` fails or the server shows as failed in `/mcp`. |
 | Clearing codes and the raw command tool behave on a car as they do in the simulator | Neither has been enabled on hardware yet. |
 
@@ -232,6 +239,43 @@ After changing the server's environment variables, reconnect it from `/mcp`. Cal
 
 ## Connect to Claude Desktop
 
+### One-click install (extension)
+
+The repository builds a Claude Desktop extension (an MCP Bundle, `.mcpb`), so nobody has to
+clone the code or edit JSON. It needs a Mac with Apple Silicon: some dependencies ship no
+prebuilt Intel versions, and the extension never compiles code on the user's Mac (it runs
+`uv run --frozen --no-build`). On an Intel Mac, use the manual setup below.
+
+1. Get `obdlink-cx-mcp-<version>.mcpb`, or build it yourself (below).
+2. Double-click it, or drag it into Claude Desktop, or use Settings > Extensions > Advanced
+   settings > Install Extension.
+3. In the extension's settings, leave "Adapter address" empty to use the strongest adapter
+   in range, and switch on "Allow manufacturer reads (UDS)" if you want module reads and
+   `obd_explain_module_faults`.
+4. Plug in the adapter, turn the ignition on and ask Claude to run `obd_status`.
+
+The first start needs an internet connection: Claude Desktop uses `uv` to fetch Python and
+the exact dependency versions pinned in `uv.lock`. Clearing codes and raw commands cannot be
+switched on from the extension. The adapter takes one Bluetooth connection, so do not also
+keep a manual `obdlink-cx` entry (below) or a Claude Code registration connected at the same
+time; call `obd_disconnect` in the other app first.
+
+To build the extension from a clone (Node.js required; the files to leave out are listed in
+`.mcpbignore`):
+
+```sh
+npx @anthropic-ai/mcpb validate manifest.json
+npx @anthropic-ai/mcpb pack . obdlink-cx-mcp-0.1.0.mcpb
+```
+
+Keep `version` in `manifest.json` equal to the one in `pyproject.toml`; a test checks it.
+After changing dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock`, so the
+extension installs the versions you tested. Nothing is built on the user's Mac:
+`[tool.uv] package = false` makes uv install only the pinned dependencies, and
+`server/main.py` imports the package from `src/`.
+
+### Manual setup (config file)
+
 Edit `~/Library/Application Support/Claude/claude_desktop_config.json` and add the server
 under `mcpServers`, with absolute paths:
 
@@ -252,9 +296,9 @@ under `mcpServers`, with absolute paths:
 Use `"env": {"OBDCX_SIM": "1"}` to try the simulator first. Restart Claude Desktop after
 editing the file.
 
-Unverified: whether a server started by Claude Desktop gets macOS Bluetooth permission. If
-the server dies on its first Bluetooth use, run it in HTTP mode from a terminal (below) or
-use Claude Code.
+A server started this way got macOS Bluetooth permission on the test Mac. If yours dies on
+its first Bluetooth use, add Claude under System Settings > Privacy & Security > Bluetooth,
+or run the server in HTTP mode from a terminal (below), or use Claude Code.
 
 ## HTTP mode (loopback only)
 
@@ -524,6 +568,8 @@ Layout:
 | `src/obdlink_cx_mcp/service.py` | Connection, locking, reconnect, transcript, every operation |
 | `src/obdlink_cx_mcp/server.py` | MCP tool registration and error handling |
 | `src/obdlink_cx_mcp/cli.py` | `serve`, `scan`, `probe`, `tools` |
+| `src/obdlink_cx_mcp/obd/faults.py`, `obd/fault_definitions.json` | Fault profiles, the offline dictionary and matching for `obd_explain_module_faults` |
+| `manifest.json`, `.mcpbignore`, `server/main.py`, `src/obdlink_cx_mcp/mcpb.py` | The Claude Desktop extension: manifest, files left out of the bundle, entry point, and the launcher that maps the extension's settings to the server's environment |
 
 Where to extend:
 

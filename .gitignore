@@ -19,3 +19,5 @@ logs/
 *.p12
 *.key
 *.mobileprovision
+# Built Claude Desktop extensions (attach to a release instead).
+*.mcpb
