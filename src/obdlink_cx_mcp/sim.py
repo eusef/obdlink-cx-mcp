@@ -91,7 +91,10 @@ class SimVehicle:
     """State of the simulated car. Mutate fields freely between requests in tests.
 
     ``uds_dids`` and ``uds_pending_dids`` are keyed by (11-bit physical request id, DID);
-    the same keys apply when the vehicle uses 29-bit CAN.
+    the same keys apply when the vehicle uses 29-bit CAN. ``uds_dtc_records`` gives a
+    module raw 3-byte fault records ("0A0001", status byte) for UDS 19 02 in place of the
+    engine's P-codes, and ``uds_dtc_availability`` its status availability mask (default
+    FF); both are keyed by 11-bit physical request id.
     """
 
     vin: str = "WA1ZZZ4M0HD000001"
@@ -116,6 +119,8 @@ class SimVehicle:
         }
     )
     uds_pending_dids: set[tuple[int, int]] = field(default_factory=lambda: {(0x7E0, 0xF18C)})
+    uds_dtc_records: dict[int, list[tuple[str, int]]] = field(default_factory=dict)
+    uds_dtc_availability: dict[int, int] = field(default_factory=dict)
     clear_count: int = 0  # how many times service 04 was executed (for tests)
 
     def __post_init__(self) -> None:
@@ -690,7 +695,12 @@ class SimTransport(Transport):
         if req[1] != 0x02:
             return [bytes([0x7F, sid, 0x12])]
         records = b""
-        if ecu.kind == "engine":
+        availability = v.uds_dtc_availability.get(ecu.request_id, 0xFF)
+        if ecu.request_id in v.uds_dtc_records:
+            for code, status in v.uds_dtc_records[ecu.request_id]:
+                if status & req[2]:
+                    records += bytes.fromhex(code) + bytes([status])
+        elif ecu.kind == "engine":
             statuses: dict[str, int] = {}
             for code in v.pending_dtcs:
                 statuses[code] = statuses.get(code, 0) | 0x04  # pendingDTC
@@ -699,7 +709,7 @@ class SimTransport(Transport):
             for code, status in statuses.items():
                 if status & req[2]:
                     records += encode_dtc(code) + b"\x00" + bytes([status])
-        return [bytes([0x59, 0x02, 0xFF]) + records]
+        return [bytes([0x59, 0x02, availability]) + records]
 
     # ------------------------------------------------------------------ output format
 

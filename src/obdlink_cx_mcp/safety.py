@@ -139,7 +139,7 @@ class Policy:
             "uds_read": {
                 "enabled": self.allow_uds_read,
                 "enable_with": f"{ENV_ALLOW_UDS_READ}=1",
-                "tools": ["obd_uds_read_did", "obd_uds_read_dtcs"],
+                "tools": ["obd_uds_read_did", "obd_uds_read_dtcs", "obd_explain_module_faults"],
             },
             "clear_dtcs": {
                 "enabled": self.allow_clear,
