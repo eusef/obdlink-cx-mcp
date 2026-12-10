@@ -216,10 +216,141 @@ async def test_set_header_oem_id_uses_wildcard_filter_and_reports_responder():
     sim, session = await make_session(vehicle)
     assert {r.ecu for r in await session.request("0100")} == {"7E8", "7E9"}  # module silent
     await session.set_header("713")
-    assert sim.tx_log[-2:] == [b"ATSH713", b"ATCRA7XX"]
+    assert sim.tx_log[-5:] == [
+        b"ATSH713", b"ATFCSH713", b"ATFCSD300000", b"ATFCSM1", b"ATCRA7XX"]
     [answer] = await session.request("22F187")
     assert answer.ecu == "77D" and answer.data[3:] == b"4M0907468  "
     await session.set_header(None)
+    assert sim.tx_log[-3:] == [b"ATFCSM0", b"ATSH7DF", b"ATCRA"]
+
+
+def _vehicle_with_mmi() -> SimVehicle:
+    """A module that answers on an id other than request + 8, as on the real car."""
+    vehicle = SimVehicle()
+    vehicle.ecus.append(SimEcu("MMI", "InfoElectronics", 0x773, 0x5F, "module",
+                               response_id_11=0x7DD))
+    vehicle.uds_dids[(0x773, 0xF197)] = b"MU-H-LND-NA  "  # 16-byte answer: multi-frame
+    vehicle.uds_dids[(0x773, 0xF189)] = b"0918"  # 7-byte answer: one frame
+    return vehicle
+
+
+async def test_oem_module_multi_frame_answer_needs_flow_control_to_the_request_id():
+    sim, session = await make_session(_vehicle_with_mmi())
+
+    # What the real adapter did before the fix: header and filter only. The module sends
+    # its first frame, never gets a flow control frame, and the answer is incomplete.
+    await session.at("ATSH773")
+    await session.at("ATCRA7DD")
+    with pytest.raises(ElmError, match="Incomplete multi-frame response"):
+        await session.request("22F197")
+    await session.at("ATSH7DF")
+    await session.at("ATCRA")
+
+    await session.set_header("773", response_id="7DD")
+    assert sim.tx_log[-5:] == [
+        b"ATSH773", b"ATFCSH773", b"ATFCSD300000", b"ATFCSM1", b"ATCRA7DD"]
+    [name] = await session.request("22F197")
+    assert name == EcuResponse("7DD", b"\x62\xf1\x97" + b"MU-H-LND-NA  ")
+
+    # Back to the default: flow control is automatic again, so a multi-frame answer on
+    # the request + 8 path (the 17-byte VIN) is complete.
+    await session.set_header(None)
+    assert sim.tx_log[-3:] == [b"ATFCSM0", b"ATSH7DF", b"ATCRA"]
+    [vin] = await session.request("0902")
+    assert vin.ecu == "7E8" and vin.data.endswith(VIN)
+
+
+async def test_switching_from_an_oem_module_to_an_obd_ecu_restores_automatic_flow_control():
+    sim, session = await make_session(_vehicle_with_mmi())
+    await session.set_header("773")
+    await session.set_header("7E0")
+    assert sim.tx_log[-3:] == [b"ATSH7E0", b"ATFCSM0", b"ATCRA7E8"]
+    [vin] = await session.request("22F190")
+    assert vin == EcuResponse("7E8", b"\x62\xf1\x90" + VIN)
+    await session.set_header(None)
+    assert sim.tx_log[-2:] == [b"ATSH7DF", b"ATCRA"]  # no second ATFCSM0
+
+
+async def test_obd_ecu_headers_do_not_touch_flow_control():
+    sim, session = await make_session()
+    await session.set_header("7E0")
+    await session.set_header(None)
+    assert not [c for c in sim.tx_log if c.startswith(b"ATFC")]
+
+
+async def test_adapter_without_flow_control_commands_still_addresses_the_module(caplog):
+    sim, session = await make_session(_vehicle_with_mmi())
+    real_at = session.at
+
+    async def at_without_flow_control(text, *args, **kwargs):
+        if text.startswith("ATFC"):
+            raise ElmUnknownCommand("The adapter did not understand the command (?).", [])
+        return await real_at(text, *args, **kwargs)
+
+    session.at = at_without_flow_control
+    await session.set_header("773", response_id="7DD")
+    assert session.header == "773"
+    assert "no user-defined flow control" in caplog.text
+    [version] = await session.request("22F189")  # single-frame reads keep working
+    assert version == EcuResponse("7DD", b"\x62\xf1\x89" + b"0918")
+    await session.set_header(None)
+    assert sim.tx_log[-2:] == [b"ATSH7DF", b"ATCRA"]  # nothing to undo on the adapter
+
+
+async def test_unknown_flow_control_command_keeps_the_mode_of_the_previous_module():
+    sim, session = await make_session(_vehicle_with_mmi())
+    vehicle_module = SimEcu("GW", "Gateway", 0x713, 0x13, "module", response_id_11=0x77D)
+    sim.vehicle.ecus.append(vehicle_module)
+    await session.set_header("773")  # adapter is now in flow control mode 1
+    real_at = session.at
+
+    async def at_rejecting_new_header(text, *args, **kwargs):
+        if text == "ATFCSH713":
+            raise ElmUnknownCommand("The adapter did not understand the command (?).", [])
+        return await real_at(text, *args, **kwargs)
+
+    session.at = at_rejecting_new_header
+    await session.set_header("713")
+    session.at = real_at
+    await session.set_header(None)
+    assert sim.tx_log[-3:] == [b"ATFCSM0", b"ATSH7DF", b"ATCRA"]  # mode 1 is still undone
+
+
+async def test_mode_switch_that_times_out_is_undone_by_the_next_reset():
+    sim, session = await make_session(_vehicle_with_mmi())
+    real_at = session.at
+
+    async def at_losing_the_mode_reply(text, *args, **kwargs):
+        if text == "ATFCSM1":
+            await real_at(text, *args, **kwargs)  # the adapter acts on it...
+            raise TransportTimeout("no answer")  # ...but its reply is lost
+        return await real_at(text, *args, **kwargs)
+
+    session.at = at_losing_the_mode_reply
+    with pytest.raises(TransportTimeout):
+        await session.set_header("773")
+    session.at = real_at
+    await session.set_header(None)
+    assert sim.tx_log[-3:] == [b"ATFCSM0", b"ATSH7DF", b"ATCRA"]
+
+
+async def test_failed_mode_switch_is_undone_by_the_next_reset():
+    sim, session = await make_session(_vehicle_with_mmi())
+    real_at = session.at
+
+    async def at_failing_filter(text, *args, **kwargs):
+        if text.startswith("ATCRA7"):
+            raise TransportTimeout("no answer")
+        return await real_at(text, *args, **kwargs)
+
+    session.at = at_failing_filter
+    with pytest.raises(TransportTimeout):
+        await session.set_header("773")
+    assert session.header is None  # the header was never confirmed...
+    session.at = real_at
+    await session.set_header(None)
+    # ...but flow control had been switched, so the reset still restores everything.
+    assert sim.tx_log[-3:] == [b"ATFCSM0", b"ATSH7DF", b"ATCRA"]
 
 
 async def test_fixed_protocol_uses_try_protocol_not_saved_protocol():

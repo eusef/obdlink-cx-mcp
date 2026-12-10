@@ -12,3 +12,10 @@ htmlcov/
 logs/
 *.jsonl
 .DS_Store
+# Secrets and signing material: never commit these.
+.env*
+*.pem
+*.p8
+*.p12
+*.key
+*.mobileprovision

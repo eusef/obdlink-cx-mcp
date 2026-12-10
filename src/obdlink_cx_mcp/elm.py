@@ -30,6 +30,9 @@ INTERRUPT_WAIT_S = 1.0  # after the interrupting space: wait this long for a pro
 RESYNC_TIMEOUT_S = 2.0  # then wait this long for the prompt after the resync command
 RESYNC_COMMAND = "ATI"  # harmless: only prints the version string
 TRANSCRIPT_LIMIT = 500
+# ISO-TP flow control frame data: 30 = continue to send, 00 = no block limit, 00 = no
+# minimum separation time between consecutive frames.
+_FLOW_CONTROL_CONTINUE = "300000"
 
 _PROTOCOL_RE = re.compile(r"A?[0-9A-C]")
 _HEX_RE = re.compile(r"(?:[0-9A-F]{2})+")
@@ -350,6 +353,9 @@ class ElmSession:
         self._headers_on = False
         self._protocol_number: str | None = None
         self._header: str | None = None
+        # True while the adapter's ISO-TP flow control is set to user-defined mode
+        # (ATFCSM1) for a module that does not answer on request + 8.
+        self._flow_control_custom = False
         self._resync_pending = False
         # Optional observer called as on_record(direction, text) for every transcript
         # entry (used by the service to write the JSONL transcript). Errors are ignored.
@@ -537,6 +543,7 @@ class ElmSession:
             # list of defaults; the STN may differ).
             self._headers_on = False
             self._header = None
+            self._flow_control_custom = False
         if cmd.startswith(("ATSP", "ATTP", "ATZ", "ATWS")):
             self._protocol_number = None
 
@@ -741,9 +748,15 @@ class ElmSession:
           Sends nothing if no custom header is set.
         """
         if header is None:
-            if self._header is None:
+            if self._header is None and not self._flow_control_custom:
                 return
-            bits = self.header_bits or (11 if len(self._header) == 3 else 29)
+            if self._flow_control_custom:
+                # First, so a failure further down cannot leave flow control frames
+                # addressed to a module that is no longer the target.
+                await self._at_ok("ATFCSM0")
+                self._flow_control_custom = False
+            bits = self.header_bits or (
+                11 if self._header is None or len(self._header) == 3 else 29)
             if bits == 29:
                 functional = safety.FUNCTIONAL_HEADER_29
                 await self._at_ok(f"ATCP{functional[:2]}")
@@ -764,14 +777,46 @@ class ElmSession:
             # STN; the 4-byte "ATSH 18DA10F1" form needs ELM327 v2.1+.
             await self._at_ok(f"ATCP{target.header[:2]}")
             await self._at_ok(f"ATSH{target.header[2:]}")
+        await self._set_flow_control(target)
         if target.response_filter is None:
             await self._at_ok("ATCRA")
         else:
             # UNVERIFIED: 'X' wildcards in ATCRA (ELM327 v1.3+), used for 7XX (OEM 11-bit
             # ids without a known response id) and 18DAF1XX (29-bit functional).
-            # UNVERIFIED: which id the adapter's automatic ISO-TP flow control frame is sent
-            # to when the response id is not request + 8 (e.g. 713 -> 77D). If it is not the
-            # request id, multi-frame answers from such modules stall; that would need
-            # ATFCSH/ATFCSM1, which this session does not send.
             await self._at_ok(f"ATCRA{target.response_filter}")
         self._header = target.header
+
+    async def _set_flow_control(self, target: safety.EcuTarget) -> None:
+        """Address ISO-TP flow control frames to the module being read.
+
+        Seen on a real OBDLink CX (STN2310 v5.10.1) and a 2017 VW-group car: with the
+        adapter's automatic flow control, a module that answers on an id other than
+        request + 8 (773 -> 7DD) sent its first frame and then stalled, so every answer
+        longer than one CAN frame was lost. For the 11-bit OEM range (700 to 7DE) the
+        flow control frame is therefore sent to the request id explicitly (ELM327 flow
+        control mode 1: ATFCSH + ATFCSD must be set before ATFCSM1). The frame is
+        ``30 00 00``: continue to send, no block limit, no separation time.
+
+        7E0 to 7E7 and 29-bit targets keep the adapter's automatic flow control, which
+        is proven on that path. An adapter that does not know the commands answers ``?``;
+        single-frame reads still work there, so that is logged and not treated as an error.
+        """
+        if not (target.bits == 11 and int(target.header, 16) < 0x7DF):
+            if self._flow_control_custom:
+                await self._at_ok("ATFCSM0")
+                self._flow_control_custom = False
+            return
+        was_custom = self._flow_control_custom
+        try:
+            await self._at_ok(f"ATFCSH{target.header}")
+            await self._at_ok(f"ATFCSD{_FLOW_CONTROL_CONTINUE}")
+            # Set before the mode switch: if that command fails after the adapter has
+            # acted on it, the next set_header(None) still restores the default.
+            self._flow_control_custom = True
+            await self._at_ok("ATFCSM1")
+        except ElmUnknownCommand:
+            # A `?` changes nothing on the adapter, so it is still in whatever mode it was
+            # in before (mode 1 if the previous target was also an OEM module).
+            self._flow_control_custom = was_custom
+            log.warning("adapter has no user-defined flow control; multi-frame answers "
+                        "from %s may be incomplete", target.header)

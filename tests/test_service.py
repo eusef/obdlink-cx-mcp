@@ -881,8 +881,11 @@ async def test_oem_id_uses_wildcard_filter_and_reports_the_responder(tmp_path):
         "hex": "344D303930373436382020", "ascii": "4M0907468", "uint": None, "length": 11}}]
     assert any("answered on 77D" in n for n in result["notes"])
     log = rig.sent()
-    assert log[log.index(b"ATSH713") + 1] == b"ATCRA7XX"
+    start = log.index(b"ATSH713")
+    assert log[start:start + 5] == [
+        b"ATSH713", b"ATFCSH713", b"ATFCSD300000", b"ATFCSM1", b"ATCRA7XX"]
     assert header_restored(rig)
+    assert log[log.index(b"ATSH7DF") - 1] == b"ATFCSM0"  # flow control back to automatic
 
 
 async def test_oem_id_with_explicit_response_id(tmp_path):

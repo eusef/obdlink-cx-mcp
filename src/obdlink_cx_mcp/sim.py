@@ -152,6 +152,9 @@ class _AdapterState:
     header: str | None = None  # 6 hex digits (ELM stores 3 header bytes); None = default
     priority: str = "18"  # ATCP, 29-bit priority byte
     receive_filter: str | None = None  # ATCRA pattern, X = don't care
+    fc_mode: str = "0"  # ATFCSM: 0 automatic, 1 user-defined id and data, 2 user data
+    fc_header: str | None = None  # ATFCSH
+    fc_data: str | None = None  # ATFCSD
 
 
 def _bitmap(base: int, supported: set[int]) -> bytes:
@@ -371,6 +374,7 @@ class SimTransport(Transport):
             state.priority = "18"
             state.caf = True
             state.headers = False
+            state.fc_mode = "0"
             return ["OK"]
         flag = re.fullmatch(r"([ELSH]|CAF)([01])", cmd)
         if flag:
@@ -394,8 +398,19 @@ class SimTransport(Transport):
             return [ELM_ID]
         if cmd == "@1":
             return [ELM_AT1]
-        if re.fullmatch(r"AT[012]|ST[0-9A-F]{2}|FCSH[0-9A-F]{3,8}|FCSD[0-9A-F]{2,16}|FCSM[0-2]",
-                        cmd):
+        if re.fullmatch(r"AT[012]|ST[0-9A-F]{2}", cmd):
+            return ["OK"]
+        flow = re.fullmatch(r"FC(SH[0-9A-F]{3,8}|SD[0-9A-F]{2,16}|SM[0-2])", cmd)
+        if flow:
+            kind, value = flow.group(1)[:2], flow.group(1)[2:]
+            if kind == "SH":
+                state.fc_header = value
+            elif kind == "SD":
+                state.fc_data = value
+            elif value == "1" and (state.fc_header is None or state.fc_data is None):
+                return ["?"]  # ELM327 datasheet: mode 1 needs ATFCSH and ATFCSD first
+            else:
+                state.fc_mode = value
             return ["OK"]
         header = re.fullmatch(r"SH([0-9A-F]{3}|[0-9A-F]{6}|[0-9A-F]{8})", cmd)
         if header:
@@ -688,6 +703,25 @@ class SimTransport(Transport):
 
     # ------------------------------------------------------------------ output format
 
+    def _frames_sent(self, ecu: SimEcu, payload: bytes) -> list[bytes]:
+        """The ISO-TP frames this ECU actually sends for one answer.
+
+        An ECU sends its consecutive frames only after it receives a flow control frame.
+        Mode 1 addresses that frame to the ATFCSH id. The automatic modes are modelled on
+        a real OBDLink CX and a 2017 VW-group car: an ECU that answers on request + 8 gets
+        its flow control, a module that answers elsewhere (773 -> 7DD) does not and
+        stalls after its first frame. 29-bit ECUs are not modelled and never stall.
+        """
+        frames = _isotp_frames(payload, ecu.padding)
+        if len(frames) == 1 or self.vehicle.is_29bit:
+            return frames
+        state = self._state
+        if state.fc_mode == "1":
+            reached = state.fc_header == f"{ecu.request_id:03X}"
+        else:
+            reached = ecu.response_id == ecu.request_id + 8
+        return frames if reached else frames[:1]
+
     def _format(self, messages: list[tuple[SimEcu, bytes]]) -> list[str]:
         state = self._state
 
@@ -709,7 +743,7 @@ class SimTransport(Transport):
             for ecu, payload in messages:
                 prefix = header_text(ecu) if state.headers else ""
                 queue = queues.setdefault(ecu.name, deque())
-                for frame in _isotp_frames(payload, ecu.padding):
+                for frame in self._frames_sent(ecu, payload):
                     queue.append(prefix + hexs(frame))
             lines: list[str] = []
             while any(queues.values()):
@@ -725,7 +759,7 @@ class SimTransport(Transport):
                 lines.append(hexs(payload))
                 continue
             lines.append(f"{len(payload):03X}")
-            for index, frame in enumerate(_isotp_frames(payload, ecu.padding)):
+            for index, frame in enumerate(self._frames_sent(ecu, payload)):
                 data = frame[2:] if index == 0 else frame[1:]
                 lines.append(f"{index & 0x0F:X}:" + (" " if state.spaces else "") + hexs(data))
         return lines

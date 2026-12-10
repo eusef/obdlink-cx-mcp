@@ -1,5 +1,8 @@
 # obdlink-cx-mcp
 
+[![Support this project on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20this%20project-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/philj2)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A local MCP server that lets Claude (Claude Code or Claude Desktop on your Mac) talk to an
 OBDLink CX OBD-II adapter over Bluetooth LE. Claude can read trouble codes, freeze frames,
 live sensor data and vehicle information, and explain what it sees.
@@ -12,42 +15,132 @@ environment variable. UDS reads are always addressed to one ECU, never broadcast
 codes always takes two steps and an explicit confirmation. How an ECU reacts to a read
 request is defined by its manufacturer; this server can only control what it sends.
 
+## Why this is useful
+
+A code reader hands you a code and stops. This hands Claude the car's diagnostic port, so
+you can describe a problem and have it worked through with you.
+
+- **Ask in plain language.** "Why is my check-engine light on?" or "Is my alternator
+  charging?" instead of looking up PIDs and code tables.
+- **One conversation, many reads.** Claude can read the codes, then the freeze frame, then
+  sample the live values that would confirm or rule out a cause, and tell you what each
+  result means and what it does not prove.
+- **Reaches modules a generic reader cannot.** With UDS reads enabled it can identify and
+  read fault records from manufacturer modules (infotainment, gateway, body) that the
+  legislated OBD services do not cover.
+- **Cannot change the car.** There is no write, coding, reset or actuator path in the
+  code. Clearing codes is off by default and takes two steps when enabled.
+- **Everything is logged.** Every byte sent and received is written to a local transcript
+  you can watch live (see "Watch the adapter traffic").
+- **Try it without a car.** A built-in simulator answers like an adapter plugged into a
+  CAN car, so you can see the tools work before you buy or plug in anything.
+
+### A real session
+
+On a 2017 Audi Q7 whose MMI display would not rise, one conversation covered all of this:
+
+1. No engine or transmission codes, no freeze frame, all readiness monitors complete.
+2. Battery voltage with the engine off, then charging voltage with it running.
+3. Fuel trims sampled over the warm-up, showing a steady lean correction at idle.
+4. The infotainment main unit identified at request id 773, and four stored fault records
+   read from it. A generic OBD reader shows none of these.
+
+That session also found and fixed a real bug (multi-frame answers from manufacturer modules
+stalled; see "Status").
+
+## What you need
+
+| Item | Notes |
+|---|---|
+| OBDLink CX adapter | Bluetooth LE. Other adapters are not supported: the transport is written for the CX's GATT service. |
+| A Mac with Bluetooth | Developed and tested on macOS (Apple Silicon). Linux and Windows are untested. |
+| Python 3.11 or newer | Developed on 3.13. |
+| Claude Code or Claude Desktop | Claude Code started from a terminal is the tested host. |
+| `jq` | Only for the optional live traffic viewer. |
+
+## Quick start
+
+No car needed for any of this:
+
+```sh
+git clone https://github.com/eusef/obdlink-cx-mcp.git
+cd obdlink-cx-mcp
+python3 -m venv .venv
+.venv/bin/pip install -e .
+.venv/bin/obdlink-cx-mcp probe --sim
+```
+
+The last command runs the full first-contact sequence against the built-in simulator and
+should end with `PROBE OK`. Then:
+
+1. Try it in Claude with the simulator: see "Connect to Claude Code" (simulator first).
+2. Plug the adapter into the car and follow "First run on real hardware".
+3. Register the real adapter and ask Claude something like "What codes does my car have,
+   and what do they mean?".
+
 ## Status
 
-> **Tested against the built-in simulator only (1273 tests). Not yet run against a real
-> OBDLink CX or a car.**
+> **Tested against the built-in simulator (1281 tests) and on one real car: a 2017 Audi Q7
+> (CAN 11-bit, 500 kbit/s) through an OBDLink CX r1.7.1, firmware STN2310 v5.10.1, from
+> Claude Code in iTerm on macOS. Nothing else has been tried on hardware.**
 
 The adapter facts in this project come from the vendor's developer notes
 (https://support.obdlink.com/support/solutions/articles/43000746707-obdlink-cx-adapter-notes).
-Everything below is assumed but not yet confirmed on hardware. Each row says how a wrong
-assumption would show up, so the first real session is easy to read.
+
+Confirmed on that car:
+
+| Behaviour | What was seen |
+|---|---|
+| The adapter advertises a name containing `OBDLink` and the `FFF0` service | `scan` listed `OBDLink CX` with `FFF0` |
+| The adapter accepts one Bluetooth connection at a time | A second server process could not find the adapter while the first held it |
+| `ATZ` resets only the command interpreter and keeps the Bluetooth link | `probe` passed the "initialize adapter" stage and carried on |
+| Automatic protocol detection | `ISO 15765-4 (CAN 11/500)` |
+| OBD reads | Codes (none stored), readiness, freeze frame (none stored), vehicle information, live data and sampling from two ECUs (7E8, 7E9) |
+| UDS reads from an OBD ECU | `F190` (VIN) from 7E0, a multi-frame answer |
+| `ATCRA 7XX` (wildcard receive filter) | A module addressed on 773 was heard on 7DD without a `response_id` |
+| `ATCRA` with no argument restores the automatic receive filter | Both ECUs answered normal reads after a UDS read |
+| The STN keeps listening after a "response pending" (`7F xx 78`) | The final answer arrived and was parsed |
+| A server started by Claude Code inherits the terminal's Bluetooth permission | Worked from Claude Code in iTerm |
+
+Found wrong on that car, and fixed:
+
+| Assumption | What happened | Fix |
+|---|---|---|
+| The adapter's automatic ISO-TP flow control reaches a module that does not answer on request + 8 | The module on 773 (answers on 7DD) sent its first frame and stalled; every answer longer than one CAN frame failed with "Incomplete multi-frame response" | For 11-bit ids 700 to 7DE the server now sets the flow control id explicitly (`ATFCSH`, `ATFCSD 30 00 00`, `ATFCSM1`) and restores `ATFCSM0` afterwards. Verified on the car: identification and fault records from 773 read completely, and multi-frame reads from 7E0 still work after |
+
+Still assumed, not yet seen on hardware. Each row says how a wrong assumption would show
+up:
 
 | Assumption | If it is wrong, you will see |
 |---|---|
-| The adapter advertises a name containing `OBDLink` and/or the `FFF0` service | `scan` finds nothing. Run `scan --all`, then set `OBDCX_ADDRESS` (or `OBDCX_NAME_HINT`). |
-| The adapter accepts one Bluetooth connection at a time | Connecting fails while a phone app is connected to it. |
-| `ATZ` resets only the command interpreter and keeps the Bluetooth link | `probe` drops the link right after the "initialize adapter" stage. |
 | Any character interrupts a busy STN and is discarded, and a leading space before `ATI` is ignored (both true for the ELM327 per its datasheet). After a timeout the server sends one space, then `ATI`, never an empty line | After one timeout, the next command also times out or returns garbage, or the debug log says the adapter did not answer the resync. |
 | `ATTP h` (try protocol) works like `ATSP h` without saving it, when `OBDCX_PROTOCOL` is not `0` | With a fixed protocol, `probe` fails at the "initialize adapter" stage. |
-| `ATCRA 7XX` (wildcard receive filter) works for manufacturer modules addressed on 700 to 7DE without a `response_id` | UDS reads at such an id get no answer; pass `response_id` explicitly. |
-| `ATCRA` with no argument restores the automatic receive filter | After a UDS read, normal reads see only one ECU or none (`other_ecus` disappears). |
 | 29-bit headers work as `ATCP` + 3-byte `ATSH`, and `X` wildcards work in `ATCRA` | UDS reads on a 29-bit CAN car get no answer. |
-| The STN keeps listening after a "response pending" (`7F xx 78`) until the final answer | UDS reads report "response pending but no final answer arrived". |
 | A car that goes quiet after the protocol was detected answers `NO DATA` or a bus error | Reads report a misleading error instead of "vehicle not answering". |
 | Non-CAN protocols (ISO 9141, KWP2000, J1850) parse correctly | Garbled or missing values on older non-CAN cars. CAN cars (most cars from 2008 on) are the target. |
 | A server started by Claude Desktop gets macOS Bluetooth permission | The server dies on first Bluetooth use (see "Connect to Claude Desktop"). |
 | Claude Code accepts a plain `http://` loopback URL | `claude mcp add --transport http` fails or the server shows as failed in `/mcp`. |
+| Clearing codes and the raw command tool behave on a car as they do in the simulator | Neither has been enabled on hardware yet. |
+
+### Known issues
+
+| Issue | Effect | Workaround |
+|---|---|---|
+| PID 56 (long term secondary O2 trim) is decoded as two bytes; the test car sends one | That PID returns "expected 2 data bytes, got 1" with the raw byte | Decode the raw byte by hand: (value - 128) x 100 / 128 percent |
+| After reconnecting the server in Claude Code, the previous server process can keep running and keep the Bluetooth link (seen once) | The new server reports "Adapter ... was not found" | Call `obd_disconnect` before reconnecting, or quit the older `obdlink-cx-mcp serve` process |
 
 ## Install
 
 Requires Python 3.11 or newer.
 
+```sh
+git clone https://github.com/eusef/obdlink-cx-mcp.git
+cd obdlink-cx-mcp
+```
+
 With uv (https://docs.astral.sh/uv/):
 
-Unzip obdlink-cx-mcp.zip and cd into the folder, then:
-
 ```sh
-cd obdlink-cx-mcp
 uv venv
 uv pip install -e .
 ```
@@ -55,7 +148,6 @@ uv pip install -e .
 With plain pip:
 
 ```sh
-cd obdlink-cx-mcp
 python3 -m venv .venv
 .venv/bin/pip install -e .
 ```
@@ -131,8 +223,11 @@ Manage it with `claude mcp list`, `claude mcp get obdlink-cx` and
 status. Then ask something like "What codes does my car have, and what do they mean?".
 
 Recommended host: Claude Code started from a terminal that already has Bluetooth
-permission. Inference (not verified): the server runs as a child process of Claude Code,
-which runs in your terminal, so it should inherit the terminal's permission.
+permission. The server runs as a child process of Claude Code, which runs in your terminal,
+and inherits the terminal's permission (confirmed with iTerm).
+
+After changing the server's environment variables, reconnect it from `/mcp`. Call
+`obd_disconnect` first so an older server process is not left holding the Bluetooth link.
 
 ## Connect to Claude Desktop
 
@@ -228,6 +323,11 @@ What is enforced, in `safety.py` (table driven and unit tested):
   18DB33F1, and the default broadcast, are only used for the read-only OBD services.
 - Clearing codes only through the two-step flow below.
 - No write, coding, reset, security-access or actuation service exists in any mode.
+- The only other frames sent to the vehicle are ISO-TP flow control frames, which a
+  receiver must send to get the rest of a multi-frame answer. The adapter sends them
+  itself; for modules on 700 to 7DE the server tells it to address them to the module
+  being read (`30 00 00`: continue, no block limit, no delay). They carry no diagnostic
+  service.
 
 How an ECU reacts to a read request is defined by its manufacturer; the server controls what
 is sent, not how a given module responds to it.
@@ -256,7 +356,9 @@ Clearing codes, step by step:
    the codes and returns exactly what would be cleared, what is lost, and a one-time token
    valid for 120 seconds. It refuses if the engine is running (rpm above 0).
 2. Claude shows this to you and asks. Only after you agree does it call again with the
-   token. The server checks the token, checks the engine is still off and that the codes
+   token. The server cannot check that you agreed: the token only proves step 1 ran
+   first. Your consent is enforced by your client's tool approval prompt, so do not
+   auto-approve `obd_clear_dtcs`. The server checks the token, checks the engine is still off and that the codes
    have not changed, sends service 04 exactly once, then reads the codes again and reports
    before and after.
 
@@ -295,6 +397,19 @@ Logs, in `OBDCX_LOG_DIR`:
 
 Transcripts contain your VIN. They stay on your local disk; nothing is uploaded.
 
+### Watch the adapter traffic
+
+To see what is being sent to and received from the adapter while Claude works, run this in
+a second terminal:
+
+```sh
+bash scripts/watch-obd.sh
+```
+
+It follows the newest transcript and prints one line per command (`TX`), reply (`RX`) and
+tool start or end. It is read-only and needs `jq`. The server starts a new transcript each
+time it starts, so run it again after a reconnect.
+
 In stdio mode nothing but MCP protocol messages is written to stdout. Warnings go to
 stderr.
 
@@ -309,6 +424,8 @@ stderr.
 | "The adapter is reachable ... but the vehicle is not answering" | Ignition off, or adapter not fully seated | Turn the ignition on, reseat the adapter, retry |
 | Timeouts | Weak link, or one of the unverified STN behaviours above | Run `probe --debug` and read the transcript |
 | UDS read: "No ECU answered at header ..." | Wrong header, or the ECU answers on an id other than the default | Pass `response_id` (the +8 rule only holds for 7E0 to 7E7) |
+| "Incomplete multi-frame response" from a module on 700 to 7DE | The module did not get a flow control frame (see "Status") | Update to a version with the flow control fix. If it still happens, keep the transcript and open an issue |
+| "Adapter ... was not found" right after reconnecting the server in Claude Code | The previous server process is still running and holds the link | Quit the older `obdlink-cx-mcp serve` process. Next time call `obd_disconnect` before reconnecting |
 | "Refused: header ... is not a diagnostic request id" | The id is outside the diagnostic ranges | Use 7E0 to 7E7, 700 to 7DE, or 18DAxxF1 (see "Safety model") |
 | The UDS, clear or raw tools are missing | The capability is off | Add the `OBDCX_ALLOW_...=1` variable to the server config and restart it |
 | `/mcp` in Claude Code shows the server as failed | Wrong path, or the venv was moved | Run the exact command from the config in a terminal and read the error |
@@ -331,6 +448,8 @@ Layout:
 
 | Path | Role |
 |---|---|
+| `docs/SPEC.md` | The original build contract, kept for reference (the code and this README are authoritative) |
+| `scripts/watch-obd.sh` | Live view of the adapter transcript |
 | `src/obdlink_cx_mcp/transport.py` | Bluetooth LE byte pipe (bleak), chunking, reconnect hints |
 | `src/obdlink_cx_mcp/sim.py` | Simulated adapter and CAN car |
 | `src/obdlink_cx_mcp/elm.py` | ELM327/STN command session and response parsing |
@@ -349,7 +468,33 @@ Where to extend:
   definitions you are certain of; manufacturer codes stay without a description.
 - Manufacturer DIDs: read them with `obd_uds_read_did`. There is no name table for DIDs
   yet; one would belong in `obd/uds.py`.
+- Manufacturer fault codes: `obd_uds_read_dtcs` returns raw 3-byte codes. There is no
+  table that turns them into text; on VW and Audi modules the numbers are manufacturer
+  internal, so look them up with a VW-group tool or documentation.
 - New services: add them to the tables in `safety.py` only if they are read-only, and add
   tests. Do not add a write tier.
 
-No license has been chosen yet.
+## Notes for VW and Audi
+
+Seen on the 2017 Audi Q7 test car; other models and years may differ:
+
+| Module | Request id | Answers on | Notes |
+|---|---|---|---|
+| Engine | 7E0 | 7E8 | Legislated OBD id |
+| Transmission | 7E1 | 7E9 | Legislated OBD id |
+| Infotainment main unit (address 5F) | 773 | 7DD | Needs `OBDCX_ALLOW_UDS_READ=1`. Identification (`F187`, `F189`, `F191`, `F197`) and fault records read in the default session |
+
+## Support
+
+If this saved you a trip to the dealer, you can support the work on Ko-fi:
+https://ko-fi.com/philj2
+
+Bug reports are most useful with the transcript of the failing call (remove your VIN
+first) and the adapter and vehicle model.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+This software talks to a vehicle's diagnostic port. It is provided without warranty; you
+use it on your own vehicle at your own risk.

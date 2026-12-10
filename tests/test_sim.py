@@ -278,3 +278,12 @@ async def test_injected_lines_come_first_once(sim):
     sim.inject_lines["07"] = ["7E8064302030101710000"]
     assert (await raw(sim, "07")).startswith("7E8064302030101710000\r")
     assert not (await raw(sim, "07")).startswith("7E806430203")
+
+
+async def test_flow_control_mode_1_needs_header_and_data_first(sim):
+    await configure(sim, "ATE0")
+    assert await raw(sim, "ATFCSM1") == "?\r\r>"  # ELM327 datasheet: set SH and SD first
+    assert await raw(sim, "ATFCSH773") == "OK\r\r>"
+    assert await raw(sim, "ATFCSD300000") == "OK\r\r>"
+    assert await raw(sim, "ATFCSM1") == "OK\r\r>"
+    assert await raw(sim, "ATFCSM0") == "OK\r\r>"
