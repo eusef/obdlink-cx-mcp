@@ -7,6 +7,16 @@ A local MCP server that lets Claude (Claude Code or Claude Desktop on your Mac) 
 OBDLink CX OBD-II adapter over Bluetooth LE. Claude can read trouble codes, freeze frames,
 live sensor data and vehicle information, and explain what it sees.
 
+<p align="center">
+  <a href="https://github.com/eusef/obdlink-cx-mcp/releases/download/v0.1.0/obdlink-cx-mcp-0.1.0.mcpb"><img alt="Download for Claude Desktop" height="56" src="https://img.shields.io/badge/Download%20for%20Claude%20Desktop-Apple%20Silicon%20Mac-D97757?style=for-the-badge&logo=claude&logoColor=white"></a>
+</p>
+<p align="center">
+  Mac with Apple Silicon. Open the downloaded file to install it in
+  <a href="https://claude.ai/download">Claude Desktop</a>, then follow
+  <a href="#quick-start-claude-desktop">Quick start</a>.
+  <a href="https://github.com/eusef/obdlink-cx-mcp/releases/latest">All releases</a>
+</p>
+
 Safety stance: read-only by default. Only allowlisted read-type diagnostic services are ever
 transmitted, and only to diagnostic CAN ids. No write, coding, reset, security-access or
 actuation service exists in any mode. Manufacturer (UDS) reads, clearing codes and a
@@ -68,10 +78,10 @@ Code" instead.
 
 ### Install (once)
 
-1. Get the extension file, `obdlink-cx-mcp-<version>.mcpb`, from the project's GitHub
-   Releases page once one is published. Until then, build it from a clone (see
-   "One-click install (extension)").
-2. Double-click the file, or drag it onto the Claude Desktop window, and confirm the
+1. Download the extension file,
+   [`obdlink-cx-mcp-0.1.0.mcpb`](https://github.com/eusef/obdlink-cx-mcp/releases/download/v0.1.0/obdlink-cx-mcp-0.1.0.mcpb)
+   (or the newest one from the [Releases page](https://github.com/eusef/obdlink-cx-mcp/releases/latest)).
+2. Double-click the downloaded file, or drag it onto the Claude Desktop window, and confirm the
    install. You can also use Settings > Extensions > Advanced settings > Install
    Extension.
 3. Open Settings > Extensions and choose **OBDLink CX (OBD-II)**:
