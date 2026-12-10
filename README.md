@@ -54,13 +54,66 @@ stalled; see "Status").
 |---|---|
 | OBDLink CX adapter | Bluetooth LE. Other adapters are not supported: the transport is written for the CX's GATT service. |
 | A Mac with Bluetooth | Developed and tested on macOS (Apple Silicon). Linux and Windows are untested. |
-| Python 3.11 or newer | Developed on 3.13. |
+| Python 3.11 or newer | Only for Claude Code, the manual Claude Desktop setup and development (developed on 3.13). The Claude Desktop extension fetches its own. |
 | Claude Code or Claude Desktop | Tested hosts: Claude Code started from a terminal, Claude Desktop with the server added to its config file, and the one-click Claude Desktop extension on an Apple Silicon Mac. |
 | `jq` | Only for the optional live traffic viewer. |
 
-## Quick start
+## Quick start (Claude Desktop)
 
-No car needed for any of this:
+The easiest way in: install the Claude Desktop extension, plug in the adapter, and ask.
+You need a Mac with Apple Silicon, [Claude Desktop](https://claude.ai/download), an OBDLink
+CX, and an internet connection the first time the extension starts. On an Intel Mac or
+with Claude Code, see "Connect to Claude Desktop" (manual setup) or "Connect to Claude
+Code" instead.
+
+### Install (once)
+
+1. Get the extension file, `obdlink-cx-mcp-<version>.mcpb`, from the project's GitHub
+   Releases page once one is published. Until then, build it from a clone (see
+   "One-click install (extension)").
+2. Double-click the file, or drag it onto the Claude Desktop window, and confirm the
+   install. You can also use Settings > Extensions > Advanced settings > Install
+   Extension.
+3. Open Settings > Extensions and choose **OBDLink CX (OBD-II)**:
+   - Leave **Adapter address (optional)** empty. The extension then uses the strongest OBDLink
+     adapter in range.
+   - Switch on **Allow manufacturer reads (UDS)** if you want Claude to read modules
+     beyond the engine and transmission (infotainment, body, gateway) and explain their
+     fault codes. These reads are read-only; leave it off if you only want standard OBD.
+4. Quit Claude Desktop (Cmd-Q) and open it again.
+
+### Start up (each time)
+
+1. Plug the CX into the car's OBD port (usually under the dashboard on the driver's
+   side) and turn the ignition on. The engine can be running or off.
+2. Close any other app that may be connected to the adapter: the OBDLink app,
+   BimmerCode, or a phone app nearby. The adapter accepts one Bluetooth connection at a
+   time.
+3. In a new Claude chat, ask: "Run obd_status." If macOS asks whether Claude may use
+   Bluetooth, allow it. If it asks to pair with the adapter and wants a PIN, the vendor's
+   PIN is `123456`. The first time after installing, Claude Desktop also has to download
+   Python and the extension's dependencies, so the tools may take a while to appear; if
+   they are still missing, quit and reopen Claude Desktop.
+4. Check the answer: it should say the adapter is connected, show a battery voltage, and
+   say the vehicle is responding.
+5. Ask what you want to know, for example "What codes does my car have, and what do they
+   mean?" or "Is my battery charging?".
+6. When you are done, ask Claude to run `obd_disconnect`, so the adapter is free for
+   another app, then unplug it.
+
+If something does not connect:
+
+| What you see | What to do |
+|---|---|
+| No OBDLink adapter found | Make sure it is plugged in and the ignition is on, and that no other app holds it. Then ask for `obd_status` again. |
+| A pairing error, or "subscribing to adapter notifications failed" | The adapter only accepts a new pairing for 5 minutes after it powers up. Unplug it, plug it back in, and ask for `obd_status` again within 5 minutes. If macOS asks for a PIN, use `123456`. |
+| The adapter answers but the vehicle does not | Turn the ignition on (or start the engine) and check the adapter is pushed fully into the port. |
+| The UDS tools are missing | Switch on **Allow manufacturer reads (UDS)** in the extension's settings, then quit and reopen Claude Desktop. |
+| Anything else | See "Troubleshooting" further down. |
+
+## Quick start for developers (no car needed)
+
+From a clone, with the built-in simulator:
 
 ```sh
 git clone https://github.com/eusef/obdlink-cx-mcp.git
@@ -74,6 +127,7 @@ The last command runs the full first-contact sequence against the built-in simul
 should end with `PROBE OK`. Then:
 
 1. Try it in Claude with the simulator: see "Connect to Claude Code" (simulator first).
+   The Claude Desktop extension never runs the simulator.
 2. Plug the adapter into the car and follow "First run on real hardware".
 3. Register the real adapter and ask Claude something like "What codes does my car have,
    and what do they mean?".
@@ -246,13 +300,7 @@ clone the code or edit JSON. It needs a Mac with Apple Silicon: some dependencie
 prebuilt Intel versions, and the extension never compiles code on the user's Mac (it runs
 `uv run --frozen --no-build`). On an Intel Mac, use the manual setup below.
 
-1. Get `obdlink-cx-mcp-<version>.mcpb`, or build it yourself (below).
-2. Double-click it, or drag it into Claude Desktop, or use Settings > Extensions > Advanced
-   settings > Install Extension.
-3. In the extension's settings, leave "Adapter address" empty to use the strongest adapter
-   in range, and switch on "Allow manufacturer reads (UDS)" if you want module reads and
-   `obd_explain_module_faults`.
-4. Plug in the adapter, turn the ignition on and ask Claude to run `obd_status`.
+Install and start-up steps are in "Quick start (Claude Desktop)" at the top.
 
 The first start needs an internet connection: Claude Desktop uses `uv` to fetch Python and
 the exact dependency versions pinned in `uv.lock`. Clearing codes and raw commands cannot be
