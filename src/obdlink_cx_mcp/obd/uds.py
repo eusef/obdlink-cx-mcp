@@ -16,6 +16,7 @@ __all__ = [
     "format_did_data",
     "parse_negative",
     "parse_read_did",
+    "parse_uds_dtc_report",
     "parse_uds_dtcs",
 ]
 
@@ -170,6 +171,12 @@ def parse_uds_dtcs(payload: bytes) -> list[dict]:
     Raises ValueError for a negative response, wrong SID or sub-function, or fewer than
     2 bytes.
     """
+    return parse_uds_dtc_report(payload)[1]
+
+
+def parse_uds_dtc_report(payload: bytes) -> tuple[int, list[dict]]:
+    """Like :func:`parse_uds_dtcs`, but also return the DTCStatusAvailabilityMask: the
+    status bits this ECU supports (0 when the response is too short to carry it)."""
     payload = bytes(payload)
     _reject_negative(payload, "ReadDTCInformation")
     if payload[0] != 0x59:
@@ -196,4 +203,4 @@ def parse_uds_dtcs(payload: bytes) -> list[dict]:
             "status": status,
             "status_flags": decode_dtc_status(status),
         })
-    return out
+    return (payload[2] if len(payload) > 2 else 0), out

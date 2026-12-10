@@ -33,6 +33,7 @@ from .uds import (
     format_did_data,
     parse_negative,
     parse_read_did,
+    parse_uds_dtc_report,
     parse_uds_dtcs,
 )
 from .vehicle import (
@@ -72,6 +73,7 @@ __all__ = [
     "parse_mode02",
     "parse_negative",
     "parse_read_did",
+    "parse_uds_dtc_report",
     "parse_uds_dtcs",
     "parse_vin",
     "resolve_pid",

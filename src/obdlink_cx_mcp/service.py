@@ -62,10 +62,12 @@ from .obd import (
     parse_mode02,
     parse_negative,
     parse_read_did,
+    parse_uds_dtc_report,
     parse_uds_dtcs,
     parse_vin,
     resolve_pid,
 )
+from .obd import faults as fault_defs
 from .safety import Policy, SafetyError
 from .transport import (
     BleTransport,
@@ -102,6 +104,16 @@ UDS_DTC_NOTE = (
     "the SAE J2012 way, which is only an interpretation. Look the codes up in the "
     "manufacturer's documentation; no generic descriptions are given for them."
 )
+
+EXPLAIN_NOTE = (
+    "Each fault keeps what the ECU reported (raw_code, status, currently_failing, "
+    "confirmed, status_flags; null = the ECU does not support that status bit) apart from "
+    "interpretation, which comes from an offline dictionary: exact (the source's ECU "
+    "criteria were all read and match), candidate (code found, criteria missing or "
+    "different) or unknown. Check interpretations against the manufacturer's documentation."
+)
+# Negative responses meaning the module does not offer ReadDTCInformation 19 02 at all.
+_UNSUPPORTED_NRCS = frozenset({0x11, 0x12, 0x7E, 0x7F})
 
 TransportFactory = Callable[[str | None], Transport]
 
@@ -332,6 +344,7 @@ class ObdService:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         default_timeout: float = 5.0,
+        fault_dictionary: fault_defs.FaultDictionary | None = None,
     ) -> None:
         environ = os.environ if environ is None else environ
         self.config = config or ServiceConfig.from_env(environ)
@@ -354,6 +367,7 @@ class ObdService:
         self._tokens = safety.ClearTokenStore(clock)
         self.transcript = TranscriptLog(self.config.log_dir)
         self.debug_log_path = self.config.log_dir / DEBUG_LOG_NAME
+        self.fault_dictionary = fault_dictionary or fault_defs.load_bundled_dictionary()
 
     # ------------------------------------------------------------------ plumbing
 
@@ -1135,9 +1149,8 @@ class ObdService:
         return {**self._target_info(target, responses), "did": did, "results": results,
                 "notes": notes}
 
-    async def uds_read_dtcs(
-        self, ecu_header: str, status_mask: int | str = 0x09, response_id: str | None = None
-    ) -> dict:
+    @staticmethod
+    def _status_mask(status_mask: int | str) -> int:
         if isinstance(status_mask, str):
             mask = int(safety.normalize_hex(status_mask, what="status_mask"), 16)
         elif isinstance(status_mask, int) and not isinstance(status_mask, bool):
@@ -1146,6 +1159,12 @@ class ObdService:
             raise SafetyError("status_mask must be a number 0-255 or 2 hex digits.")
         if not 0 <= mask <= 0xFF:
             raise SafetyError("status_mask must be between 0x00 and 0xFF.")
+        return mask
+
+    async def uds_read_dtcs(
+        self, ecu_header: str, status_mask: int | str = 0x09, response_id: str | None = None
+    ) -> dict:
+        mask = self._status_mask(status_mask)
         request = safety.check_request(f"1902{mask:02X}", self.policy)
         target = self._uds_target(ecu_header, response_id, request)
 
@@ -1174,6 +1193,143 @@ class ObdService:
                     "status_mask": f"{mask:02X}", "results": results, "notes": notes}
 
         return await self._read_op("uds_read_dtcs", body)
+
+    # ------------------------------------------------------------------ explain faults
+
+    async def explain_module_faults(
+        self, profile: str, ecu_header: str | None = None, response_id: str | None = None,
+        status_mask: int | str = 0x09,
+    ) -> dict:
+        """Read one module's identification and fault records (UDS 22 / 19 02) and
+        interpret each code offline for ``profile``. An unrecognised profile still reads
+        the module when ``ecu_header`` is given; every code is then ``unknown``."""
+        profile_id = profile.strip().lower() if isinstance(profile, str) else ""
+        prof = fault_defs.PROFILES.get(profile_id)
+        known = ", ".join(sorted(fault_defs.PROFILES))
+        if prof is None and not ecu_header:
+            raise SafetyError(f"Unknown profile {profile!r}. Known profiles: {known}. To read "
+                              "a module without a profile, also give ecu_header.")
+        mask = self._status_mask(status_mask)
+        request = safety.check_request(f"1902{mask:02X}", self.policy)
+        header = prof.ecu_header if prof is not None and ecu_header is None else ecu_header
+        resp_id = response_id
+        if resp_id is None and prof is not None and \
+                str(header).replace(" ", "").upper().removeprefix("0X") == prof.ecu_header:
+            resp_id = prof.response_id  # same module as the profile: keep its reply id
+        target = self._uds_target(header, resp_id, request)
+        id_requests: dict[str, tuple[str, str]] = {}
+        for name, did in (prof.identifiers if prof else {}).items():
+            did_hex = safety.normalize_did(did)
+            id_requests[name] = (did_hex, safety.check_request(f"22{did_hex}", self.policy))
+        code_format = prof.code_format if prof else fault_defs.CODE_FORMAT_ISO14229_3BYTE
+        dictionary = self.fault_dictionary
+        # An unrecognised profile never consults the dictionary, even if a source happens
+        # to be filed under the same id.
+        lookup_id = profile_id if prof is not None else None
+
+        async def body() -> dict:
+            await self._ensure_vehicle()
+            async with self._ecu_header(target):
+                read, missing = await self._read_identifiers(id_requests)
+                responses = await self._request(request)
+            fault_read, availability, records = self._fault_read(target, responses)
+            identifiers = {name: item["value"] for name, item in read.items()}
+            faults = []
+            for rec in records:
+                entry = fault_defs.fault_record(rec["dtc_hex"], rec["status"], availability,
+                                                prof)
+                entry["interpretation"] = fault_defs.interpret(
+                    rec["dtc_hex"], code_format, lookup_id, identifiers, dictionary)
+                faults.append(entry)
+            coverage = fault_defs.definition_coverage(
+                (f["interpretation"] for f in faults), dictionary, lookup_id, code_format)
+            notes = list(prof.notes) if prof else [
+                (f"Profile {profile!r} is not recognised, so no definitions were applied "
+                 f"(known profiles: {known}).")]
+            if len({r.ecu for r in responses}) > 1:
+                notes.append(f"Several ECUs answered ({', '.join(sorted({r.ecu for r in responses}))}"
+                             f"); only {responses[0].ecu} is reported. Give response_id to "
+                             "choose one.")
+            if missing:
+                notes.append("Identification is incomplete (" + ", ".join(
+                    m["name"] for m in missing) + "): faults are still listed, but a source "
+                    "that requires a missing identifier can only give a candidate match.")
+            if fault_read["status"] != "ok":
+                outcome = f"read_{fault_read['status']}"
+            elif not faults:
+                outcome = "no_faults"
+            elif coverage["unknown"]:
+                outcome = "faults_with_unknown_codes"
+            else:
+                outcome = "faults_interpreted"
+            return {
+                "note": EXPLAIN_NOTE, "outcome": outcome,
+                "profile": (prof.describe() | {"recognized": True}) if prof
+                else {"id": profile, "recognized": False},
+                **self._target_info(target, responses), "status_mask": f"{mask:02X}",
+                "coverage": {
+                    "module_read": {"identification": {"read": read, "missing": missing},
+                                    "faults": fault_read},
+                    "definitions": coverage,
+                },
+                "faults": faults, "notes": notes,
+            }
+
+        return await self._read_op("explain_module_faults", body)
+
+    async def _read_identifiers(
+        self, requests: Mapping[str, tuple[str, str]],
+    ) -> tuple[dict[str, dict], list[dict]]:
+        """Read each identification DID; a refused or empty one is missing, not an error."""
+        read: dict[str, dict] = {}
+        missing: list[dict] = []
+        for name, (did, request) in requests.items():
+            responses = await self._request(request)
+            reason = None
+            if not responses:
+                reason = "no answer"
+            elif responses[0].is_negative:
+                reason = describe_nrc(responses[0].nrc or 0)
+            else:
+                try:
+                    got, data = parse_read_did(responses[0].data)
+                except ValueError as exc:
+                    reason = str(exc)
+                else:
+                    shown = format_did_data(data)
+                    value = shown["ascii"] or (shown["hex"] if data else None)
+                    if f"{got:04X}" != did:
+                        reason = f"mismatched answer (DID {got:04X})"
+                    elif not value:
+                        reason = "empty value"
+                    else:
+                        read[name] = {"did": did, "value": value}
+            if reason is not None:
+                missing.append({"name": name, "did": did, "reason": reason})
+        return read, missing
+
+    @staticmethod
+    def _fault_read(target: safety.EcuTarget,
+                    responses: list[EcuResponse]) -> tuple[dict, int, list[dict]]:
+        """Classify the 19 02 answer: ok, unsupported (the module refuses the service or
+        sub-function) or failed (no answer, other refusal, unparsable)."""
+        if not responses:
+            return ({"status": "failed",
+                     "detail": f"No ECU answered at header {target.header}."}, 0, [])
+        response = responses[0]
+        if response.is_negative:
+            info = _negative_info(response)
+            status = "unsupported" if response.nrc in _UNSUPPORTED_NRCS else "failed"
+            detail = f"Negative response: {info['nrc_description']}."
+            if response.is_pending:
+                detail = "The ECU said 'response pending' but no final answer arrived."
+            return {"status": status, "detail": detail}, 0, []
+        try:
+            availability, records = parse_uds_dtc_report(response.data)
+        except ValueError as exc:
+            return {"status": "failed", "detail": str(exc)}, 0, []
+        return ({"status": "ok", "count": len(records),
+                 "status_availability_mask": f"{availability:02X}"}, availability, records)
 
     # ------------------------------------------------------------------ clear codes
 

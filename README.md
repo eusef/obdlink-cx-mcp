@@ -80,7 +80,7 @@ should end with `PROBE OK`. Then:
 
 ## Status
 
-> **Tested against the built-in simulator (1281 tests) and on one real car: a 2017 Audi Q7
+> **Tested against the built-in simulator (1312 tests) and on one real car: a 2017 Audi Q7
 > (CAN 11-bit, 500 kbit/s) through an OBDLink CX r1.7.1, firmware STN2310 v5.10.1, from
 > Claude Code in iTerm on macOS. Nothing else has been tried on hardware.**
 
@@ -100,6 +100,7 @@ Confirmed on that car:
 | `ATCRA 7XX` (wildcard receive filter) | A module addressed on 773 was heard on 7DD without a `response_id` |
 | `ATCRA` with no argument restores the automatic receive filter | Both ECUs answered normal reads after a UDS read |
 | The STN keeps listening after a "response pending" (`7F xx 78`) | The final answer arrived and was parsed |
+| `obd_explain_module_faults` with the `audi-mlbevo-5f` profile | All six identifiers read, including the ASAM dataset on `F19E` and its version on `F1A2`. The four fault records and their statuses matched `obd_uds_read_dtcs`. Status bits the module does not support (availability mask `19`) came back as null. An unrecognised profile with header 773 read the same records, all `unknown` |
 | A server started by Claude Code inherits the terminal's Bluetooth permission | Worked from Claude Code in iTerm |
 
 Found wrong on that car, and fixed:
@@ -291,6 +292,7 @@ Unverified: whether Claude Code accepts a plain `http://` loopback URL here.
 | `obd_read_freeze_frame` | The freeze frame: trigger code and conditions when it was set. | always on |
 | `obd_uds_read_did` | Manufacturer read (UDS 0x22) from one ECU, for example DID `F190`. `session="extended"` sends `10 03` first and `10 01` after; see the note below the table. | `OBDCX_ALLOW_UDS_READ=1` |
 | `obd_uds_read_dtcs` | Codes from one ECU via UDS 0x19 02, including body and chassis modules. Each code is identified by `dtc_hex`, the raw 3-byte value (for example `030100`); `sae_style_code` (for example `P0301`) is only an SAE-style rendering, because UDS DTC numbering is manufacturer defined unless the ECU reports SAE format. No generic descriptions are attached; look the codes up in the manufacturer's documentation. | `OBDCX_ALLOW_UDS_READ=1` |
+| `obd_explain_module_faults` | One call for "which faults are active in this module, and what do they mean?". Reads the module's identification and fault records for a profile (manufacturer, platform, ECU family), reports each raw code and its status, and looks it up in an offline dictionary (`exact`, `candidate` or `unknown`, with source and reason). See [Explaining module faults](#explaining-module-faults). | `OBDCX_ALLOW_UDS_READ=1` |
 | `obd_clear_dtcs` | Clears stored and pending codes, in two steps. | `OBDCX_ALLOW_CLEAR=1` |
 | `obd_send_raw` | One filtered raw command (read-only adapter queries and allowlisted requests). | `OBDCX_ALLOW_RAW=1` |
 
@@ -299,6 +301,70 @@ Unverified: whether Claude Code accepts a plain `http://` loopback URL here.
 UDS sessions: `session="extended"` sends `10 03`, which means "extended diagnostic session"
 in UDS (ISO 14229). On non-UDS diagnostic dialects such as GMLAN the same bytes can mean
 something else, so only use it on vehicles that speak UDS.
+
+### Explaining module faults
+
+`obd_explain_module_faults` reads one module and keeps two things apart: what the ECU
+reported, and what a diagnostic reference says the code means.
+
+Audi 5F infotainment (MMI main unit) on an MLB evo car such as the Q7 4M, with
+`OBDCX_ALLOW_UDS_READ=1`:
+
+```json
+{"profile": "audi-mlbevo-5f"}
+```
+
+The profile supplies the address (request 773, reply 7DD), the code format and the
+identification DIDs to read: part number `F187`, software version `F189`, hardware number
+`F191`, system name `F197`, and the ASAM dataset `F19E` and its version `F1A2`. All six were
+read from the test car. A refused identifier is reported as missing, not as a failed read.
+
+Each fault carries:
+
+| Field | Meaning |
+|---|---|
+| `raw_code` | The 3-byte code as sent, leading zeros kept (`000214`) |
+| `native_subcode` | The manufacturer's subcode when the profile's format has one; null for Audi, where all three bytes are the code |
+| `status`, `status_flags` | Status byte and each ISO 14229 flag; null when the ECU says it does not support that bit |
+| `currently_failing`, `confirmed` | testFailed and confirmedDTC, reported separately (true, false or null) |
+| `interpretation` | `exact`, `candidate` or `unknown`, with the source cited and the reason |
+
+`exact` means the code is in a source for this profile and code format, and every ECU
+identifier that source requires was read and matches. `candidate` means the code was found
+but a required identifier is missing or different, or the source names no criteria.
+`outcome` separates `read_unsupported` (the module refuses 19 02), `read_failed` (no answer,
+another refusal or a garbled reply), `no_faults`, `faults_with_unknown_codes` and
+`faults_interpreted`. `coverage.module_read` (identification and fault read) and
+`coverage.definitions` (dictionary version, sources, counts per match) are reported
+separately.
+
+The bundled dictionary, `src/obdlink_cx_mcp/obd/fault_definitions.json`, ships with no
+definitions: only definitions with documented redistribution rights may be bundled, and
+the loader refuses a source without them. Until a source is added, every code comes back
+`unknown` with its raw value and status intact.
+
+**Adding a second manufacturer profile** (for example BMW):
+
+1. Add a `FaultProfile` to `PROFILES` in `src/obdlink_cx_mcp/obd/faults.py`: an id such as
+   `bmw-g05-headunit`, manufacturer, platform, ECU family, request and reply ids, code
+   format, and the DIDs for the identifiers its sources need (part number, software
+   version, calibration id...). Set `third_byte_is_subcode=True` if the format's third byte
+   is a separate subcode.
+2. Add a source to `fault_definitions.json`, only if you have the right to redistribute
+   its definitions:
+
+   ```json
+   {"id": "bmw-headunit-example", "title": "Example source", "version": "1",
+    "profile": "bmw-g05-headunit", "code_format": "iso14229_3byte",
+    "redistribution": {"permitted": true, "basis": "licence or permission, with a link"},
+    "applies_to": {"part_number": ["1234567"], "software_version": ["010203"]},
+    "definitions": {"0A0001": "Text of the definition"}}
+   ```
+
+   `applies_to` lists the identifiers an exact match needs and the values the source
+   covers. Codes are 6 hex digits. Sources are used only for their own profile, so the same
+   code can mean different things under different profiles.
+3. Add tests with synthetic codes and definitions, as in `tests/test_faults.py`.
 
 ## Safety model
 
@@ -468,9 +534,10 @@ Where to extend:
   definitions you are certain of; manufacturer codes stay without a description.
 - Manufacturer DIDs: read them with `obd_uds_read_did`. There is no name table for DIDs
   yet; one would belong in `obd/uds.py`.
-- Manufacturer fault codes: `obd_uds_read_dtcs` returns raw 3-byte codes. There is no
-  table that turns them into text; on VW and Audi modules the numbers are manufacturer
-  internal, so look them up with a VW-group tool or documentation.
+- Manufacturer fault codes: `obd_uds_read_dtcs` returns raw 3-byte codes.
+  `obd_explain_module_faults` looks them up in the offline dictionary, which bundles only
+  definitions with documented redistribution rights; see
+  [Explaining module faults](#explaining-module-faults) to add a profile or a source.
 - New services: add them to the tables in `safety.py` only if they are read-only, and add
   tests. Do not add a write tier.
 
@@ -482,7 +549,7 @@ Seen on the 2017 Audi Q7 test car; other models and years may differ:
 |---|---|---|---|
 | Engine | 7E0 | 7E8 | Legislated OBD id |
 | Transmission | 7E1 | 7E9 | Legislated OBD id |
-| Infotainment main unit (address 5F) | 773 | 7DD | Needs `OBDCX_ALLOW_UDS_READ=1`. Identification (`F187`, `F189`, `F191`, `F197`) and fault records read in the default session |
+| Infotainment main unit (address 5F) | 773 | 7DD | Needs `OBDCX_ALLOW_UDS_READ=1`. Identification (`F187`, `F189`, `F191`, `F197`, ASAM dataset `F19E`, ASAM version `F1A2`) and fault records read in the default session |
 
 ## Support
 
